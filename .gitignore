@@ -41,3 +41,12 @@ yarn-error.log*
 next-env.d.ts
 
 /src/generated/prisma
+
+# local scratch, test artifacts, and agent state
+output.json
+output.txt
+.agents/
+.gravitas/
+temp_old_page.tsx
+test_book*.pdf
+src/testDb.ts
