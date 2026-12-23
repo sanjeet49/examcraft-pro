@@ -64,11 +64,12 @@ export const authOptions: NextAuthOptions = {
             // Update the user details in the database when signing in via Google
             if (account?.provider === "google" && user.email) {
                 try {
+                    const googleProfile = profile as { picture?: string } | undefined;
                     await prisma.user.update({
                         where: { email: user.email },
                         data: {
                             name: user.name || profile?.name,
-                            image: user.image || profile?.picture || profile?.image,
+                            image: user.image || googleProfile?.picture || profile?.image,
                         }
                     });
                 } catch (e) {
