@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/auth";
+import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -28,8 +28,7 @@ export async function POST(req: Request) {
             where: { id: session.user.id }
         });
 
-        const isAdmin = user?.role === "ADMIN" || user?.role === "SUPER_ADMIN";
-        if (!user || (!isAdmin && user.credits <= 0)) {
+        if (!user || user.credits <= 0) {
             return NextResponse.json({ message: "Insufficient credits to use AI." }, { status: 403 });
         }
 
@@ -65,36 +64,13 @@ export async function POST(req: Request) {
     `;
 
         const aiClient = getAI();
-
-        // Retry with exponential backoff for transient API errors (503, 429)
-        const MAX_RETRIES = 3;
-        let response;
-        for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try {
-                response = await aiClient.models.generateContent({
-                    model: "gemini-2.5-flash",
-                    contents: [{ text: prompt }],
-                    config: {
-                        responseMimeType: "application/json"
-                    }
-                });
-                break; // Success — exit retry loop
-            } catch (retryError: any) {
-                const status = retryError?.status || retryError?.httpStatusCode;
-                const isRetryable = status === 503 || status === 429;
-                if (isRetryable && attempt < MAX_RETRIES - 1) {
-                    const delay = Math.pow(2, attempt) * 1000; // 1s, 2s, 4s
-                    console.log(`Gemini API returned ${status}, retrying in ${delay}ms (attempt ${attempt + 1}/${MAX_RETRIES})...`);
-                    await new Promise(resolve => setTimeout(resolve, delay));
-                } else {
-                    throw retryError; // Non-retryable or last attempt — propagate
-                }
+        const response = await aiClient.models.generateContent({
+            model: "gemini-2.5-flash",
+            contents: [{ text: prompt }],
+            config: {
+                responseMimeType: "application/json"
             }
-        }
-
-        if (!response) {
-            throw new Error("AI variant generation failed after all retries.");
-        }
+        });
 
         const output = response.text || "[]";
         let cleanedOutput = output;
@@ -107,24 +83,15 @@ export async function POST(req: Request) {
 
         const parsedVariantQuestions = JSON.parse(cleanedOutput.trim());
 
-        // Deduct 1 generation credit on success (skip for admins)!
-        if (!isAdmin) {
-            await prisma.user.update({
-                where: { id: session.user.id },
-                data: { credits: { decrement: 1 } }
-            });
-        }
+        // Deduct 1 generation credit on success!
+        await prisma.user.update({
+            where: { id: session.user.id },
+            data: { credits: { decrement: 1 } }
+        });
 
         return NextResponse.json({ questions: parsedVariantQuestions });
     } catch (error: any) {
         console.error("AI Variant Generation failed:", error);
-
-        // Check for Service Unavailable (high demand)
-        if (error?.status === 503 || error?.message?.includes("503") || error?.message?.includes("UNAVAILABLE")) {
-            return NextResponse.json({
-                message: "Google AI servers are experiencing high demand. Please try again in a few seconds."
-            }, { status: 503 });
-        }
 
         // Check for Rate Limit / Quota Exceeded from Google API
         if (error?.status === 429 || error?.message?.includes("429") || error?.message?.includes("quota")) {

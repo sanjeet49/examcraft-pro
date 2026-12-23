@@ -13,7 +13,6 @@ export interface Question {
     customHeading?: string;
     sectionHeading?: string;
     hasOr?: boolean;
-    hideNumber?: boolean;
 }
 
 export interface PaperMetadata {
@@ -25,16 +24,14 @@ export interface PaperMetadata {
     instructions: string;
     standard: string;
     timeAllowed: string;
+    timeLimit?: number;
     showStudentInfo: boolean;
-    showQuestionNumbers?: boolean;
     schoolLogo?: string;
     schoolLogoWidth?: number;
     schoolLogoHeight?: number;
     schoolLogoAlignment?: 'left' | 'center' | 'right';
-    schoolNameAlignment?: 'left' | 'center' | 'right';
-    schoolNameSize?: number; // font size in pt (default: 24)
     showAnswerLines?: boolean;
-    showAnswerKey?: boolean;
+    showAnswers?: boolean;
     headerTemplate?: 'classic' | 'modern' | 'ivyleague' | 'minimalist';
     watermarkImage?: string;
     watermarkOpacity?: number;
@@ -67,8 +64,6 @@ export interface MatchContent {
     questionText: string;
     pairs: { left: string; right: string }[];
     solutionText?: string;
-    showAnswerColumn?: boolean;
-    answerFormat?: 'bracket' | 'dash' | 'line';
 }
 
 export interface MapContent {

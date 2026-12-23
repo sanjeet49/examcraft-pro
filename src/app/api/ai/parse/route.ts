@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/auth";
+import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import { prisma } from "@/lib/prisma";
 import mammoth from "mammoth";
 
@@ -29,8 +29,7 @@ export async function POST(req: Request) {
             where: { id: session.user.id }
         });
 
-        const isAdmin = user?.role === "ADMIN" || user?.role === "SUPER_ADMIN";
-        if (!user || (!isAdmin && user.credits <= 0)) {
+        if (!user || user.credits <= 0) {
             return NextResponse.json({ message: "Insufficient credits to use AI." }, { status: 403 });
         }
 
@@ -126,35 +125,13 @@ export async function POST(req: Request) {
         const aiClient = getAI();
         parts.push({ text: prompt });
 
-        // Retry with exponential backoff for transient API errors (503, 429)
-        const MAX_RETRIES = 3;
-        let response;
-        for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try {
-                response = await aiClient.models.generateContent({
-                    model: "gemini-2.5-flash",
-                    contents: parts,
-                    config: {
-                        responseMimeType: "application/json"
-                    }
-                });
-                break; // Success — exit retry loop
-            } catch (retryError: any) {
-                const status = retryError?.status || retryError?.httpStatusCode;
-                const isRetryable = status === 503 || status === 429;
-                if (isRetryable && attempt < MAX_RETRIES - 1) {
-                    const delay = Math.pow(2, attempt) * 1000; // 1s, 2s, 4s
-                    console.log(`Gemini API returned ${status}, retrying in ${delay}ms (attempt ${attempt + 1}/${MAX_RETRIES})...`);
-                    await new Promise(resolve => setTimeout(resolve, delay));
-                } else {
-                    throw retryError; // Non-retryable or last attempt — propagate
-                }
+        const response = await aiClient.models.generateContent({
+            model: "gemini-2.5-flash",
+            contents: parts,
+            config: {
+                responseMimeType: "application/json"
             }
-        }
-
-        if (!response) {
-            throw new Error("AI generation failed after all retries.");
-        }
+        });
 
         const output = response.text || "[]";
 
@@ -165,74 +142,7 @@ export async function POST(req: Request) {
             cleanedOutput = cleanedOutput.replace(/^```\n/, "").replace(/\n```$/, "");
         }
 
-        // Sanitize invalid JSON escape sequences (e.g. LaTeX \text, \frac)
-        // Walk through the raw JSON string, and inside quoted strings,
-        // double-escape any backslash that isn't a valid JSON escape.
-        const sanitizeJsonEscapes = (raw: string): string => {
-            // This regex matches a backslash followed by a character that is NOT
-            // a valid JSON escape initiator: " \ / b f n r t u
-            // We replace it with a double-backslash so JSON.parse sees a literal \.
-            // We only apply this inside JSON string values.
-            let result = '';
-            let inString = false;
-            let i = 0;
-            while (i < raw.length) {
-                const ch = raw[i];
-                if (!inString) {
-                    if (ch === '"') {
-                        inString = true;
-                    }
-                    result += ch;
-                    i++;
-                } else {
-                    // Inside a JSON string
-                    if (ch === '"') {
-                        // End of string (unescaped quote)
-                        inString = false;
-                        result += ch;
-                        i++;
-                    } else if (ch === '\\') {
-                        // Check what follows the backslash
-                        const next = i + 1 < raw.length ? raw[i + 1] : '';
-                        if ('"\\\/bfnrt'.includes(next)) {
-                            // Valid two-char JSON escape — keep as-is
-                            result += ch + next;
-                            i += 2;
-                        } else if (next === 'u') {
-                            // Could be a valid \uXXXX — check for 4 hex digits
-                            const hex = raw.substring(i + 2, i + 6);
-                            if (/^[0-9a-fA-F]{4}$/.test(hex)) {
-                                result += raw.substring(i, i + 6);
-                                i += 6;
-                            } else {
-                                // Invalid \u sequence, double-escape it
-                                result += '\\\\' + next;
-                                i += 2;
-                            }
-                        } else {
-                            // Invalid escape like \t(ext), \f(rac) — but wait,
-                            // \t and \f ARE valid JSON escapes, already handled above.
-                            // Anything else: double-escape the backslash.
-                            result += '\\\\' + next;
-                            i += 2;
-                        }
-                    } else {
-                        result += ch;
-                        i++;
-                    }
-                }
-            }
-            return result;
-        };
-
-        let parsedQuestions;
-        try {
-            parsedQuestions = JSON.parse(cleanedOutput.trim());
-        } catch {
-            // If initial parse fails, sanitize escape sequences and retry
-            const sanitized = sanitizeJsonEscapes(cleanedOutput.trim());
-            parsedQuestions = JSON.parse(sanitized);
-        }
+        const parsedQuestions = JSON.parse(cleanedOutput.trim());
 
         // Safety Regex Cleanup: AI sometimes fails to strip A., B), etc.
         const finalQuestions = parsedQuestions.map((q: any) => {
@@ -245,24 +155,15 @@ export async function POST(req: Request) {
             return q;
         });
 
-        // Deduct 1 generation credit on success (skip for admins)!
-        if (!isAdmin) {
-            await prisma.user.update({
-                where: { id: session.user.id },
-                data: { credits: { decrement: 1 } }
-            });
-        }
+        // Deduct 1 generation credit on success!
+        await prisma.user.update({
+            where: { id: session.user.id },
+            data: { credits: { decrement: 1 } }
+        });
 
         return NextResponse.json({ questions: finalQuestions });
     } catch (error: any) {
         console.error("AI Generation failed:", error);
-
-        // Check for Service Unavailable (high demand)
-        if (error?.status === 503 || error?.message?.includes("503") || error?.message?.includes("UNAVAILABLE")) {
-            return NextResponse.json({
-                message: "Google AI servers are experiencing high demand. Please try again in a few seconds."
-            }, { status: 503 });
-        }
 
         // Check for Rate Limit / Quota Exceeded from Google API
         if (error?.status === 429 || error?.message?.includes("429") || error?.message?.includes("quota")) {

@@ -19,32 +19,6 @@ import { AILoadingOverlay } from "@/components/dashboard/AILoadingOverlay";
 import "katex/dist/katex.min.css";
 import Latex from "react-latex-next";
 
-/**
- * Escapes HTML angle-bracket characters ONLY in the non-math segments of a
- * latex string so that tags like <input>, <form>, <textarea>, <select> are
- * rendered as visible text instead of being parsed as HTML elements by
- * react-latex-next (which uses dangerouslySetInnerHTML internally).
- *
- * Math delimiters ($…$ and $$…$$) are left completely untouched so KaTeX
- * can still process them normally.
- */
-function safeLatexText(text: string): string {
-    if (!text) return text;
-    // Split on math delimiters: $$...$$  or  $...$
-    // We keep the delimiters in the result array via the capturing group.
-    const parts = text.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]*?\$)/g);
-    return parts
-        .map((part, i) => {
-            // Even-indexed parts are plain text; odd-indexed parts are math
-            if (i % 2 === 0) {
-                // Escape < and > so the browser never treats them as HTML tags
-                return part.replace(/</g, "&lt;").replace(/>/g, "&gt;");
-            }
-            return part; // math — pass through unchanged
-        })
-        .join("");
-}
-
 // Mock implementation of a simple unique ID generator
 const generateId = () => Math.random().toString(36).substr(2, 9);
 
@@ -62,14 +36,14 @@ function BuilderContent() {
         instructions: "",
         standard: "",
         timeAllowed: "2 Hours",
-        showStudentInfo: true,
-        showQuestionNumbers: true
+        showStudentInfo: true
     });
 
     const [questions, setQuestions] = useState<Question[]>([]);
     const [smartPasteText, setSmartPasteText] = useState("");
     const [uploadFiles, setUploadFiles] = useState<File[]>([]);
     const [isParsing, setIsParsing] = useState(false);
+    const [isGeneratingExam, setIsGeneratingExam] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const [selectedQuestionType, setSelectedQuestionType] = useState<QuestionType>("MCQ");
     const [expandedSection, setExpandedSection] = useState<number>(0);
@@ -157,16 +131,17 @@ function BuilderContent() {
                             d = new Date(p.date).toISOString().split('T')[0];
                         }
                         setMetadata({
-                            schoolName: p.schoolName,
-                            subject: p.subject,
-                            examName: p.examName,
-                            totalMarks: p.totalMarks,
+                            ...(p.layoutSettings || {}),
+                            schoolName: p.schoolName || "",
+                            subject: p.subject || "",
+                            examName: p.examName || "",
+                            totalMarks: p.totalMarks || 100,
                             date: d,
+                            timeLimit: p.timeLimit || undefined,
                             instructions: p.layoutSettings?.instructions || "",
                             standard: p.layoutSettings?.standard || "",
                             timeAllowed: p.layoutSettings?.timeAllowed || "",
                             showStudentInfo: p.layoutSettings?.showStudentInfo !== false,
-                            showQuestionNumbers: p.layoutSettings?.showQuestionNumbers !== false,
                             isPublishedOnline: p.isPublishedOnline || false
                         });
                         setQuestions(p.questions || []);
@@ -294,6 +269,70 @@ function BuilderContent() {
             toast.error(e.message || "AI Parsing failed. Please try adding manually.");
         } finally {
             setIsParsing(false);
+        }
+    };
+
+    const handleGenerateFullExam = async () => {
+        if (!smartPasteText.trim() && uploadFiles.length === 0) {
+            toast.error("Please provide instructions or upload a Syllabus/PDF first.");
+            return;
+        }
+
+        setIsGeneratingExam(true);
+        toast.info("AI is reading the document and writing a 50-mark Exam. This may take ~20 seconds...");
+
+        try {
+            const formData = new FormData();
+            formData.append("text", smartPasteText);
+            uploadFiles.forEach(file => {
+                formData.append("files", file);
+            });
+
+            const res = await fetch("/api/ai/generate-from-pdf", {
+                method: "POST",
+                body: formData,
+            });
+
+            const data = await res.json();
+
+            if (!res.ok) {
+                throw new Error(data.error || "Failed to generate exam");
+            }
+
+            if (data.questions && Array.isArray(data.questions)) {
+                // Determine a new Variant Letter (e.g. Set A)
+                setMetadata(prev => ({
+                    ...prev,
+                    examName: prev.examName ? prev.examName + " - Full Revision" : "Generated 50-Mark Exam",
+                    totalMarks: 50
+                }));
+
+                const newQuestions = data.questions.map((q: any, i: number) => ({
+                    ...q,
+                    id: generateId(),
+                    sequenceOrder: i + 1,
+                    marks: Number(q.marks) || 1
+                }));
+
+                // Instead of appending, we replace existing questions when generating a FULL exam
+                if (questions.length > 0) {
+                    if (window.confirm("This will replace your existing questions with a fresh 50-mark exam. Continue?")) {
+                        setQuestions(newQuestions);
+                        setExpandedSection(0);
+                    }
+                } else {
+                    setQuestions(newQuestions);
+                    setExpandedSection(0);
+                }
+                
+                toast.success(`Successfully hallucinated a 50-mark exam!`);
+                setSmartPasteText("");
+                update(); 
+            }
+        } catch (e: any) {
+            toast.error(e.message || "AI Extraction failed. Check the file type (PDF/Word).");
+        } finally {
+            setIsGeneratingExam(false);
         }
     };
 
@@ -548,7 +587,7 @@ function BuilderContent() {
         metadata.examName,
         metadata.subject,
         metadata.showAnswerLines,
-        metadata.showAnswerKey,
+        metadata.showAnswers,
         metadata.isDyslexiaFriendly,
         metadata.headerTemplate,
         metadata.schoolLogoWidth,
@@ -597,40 +636,6 @@ function BuilderContent() {
                                 <div className="space-y-2">
                                     <Label>School/Institution Name</Label>
                                     <Input name="schoolName" value={metadata.schoolName} onChange={handleMetadataChange} />
-                                    {/* School Name Alignment & Size Controls */}
-                                    <div className="flex flex-col gap-2 mt-1 bg-gray-50 p-2 rounded border border-gray-100">
-                                        <div className="text-xs font-semibold text-gray-500">Name Alignment &amp; Size</div>
-                                        <div className="flex items-center gap-4">
-                                            {/* Alignment */}
-                                            <div className="flex items-center gap-1">
-                                                <Button variant="ghost" size="sm" className={`h-6 w-6 p-0 ${metadata.schoolNameAlignment === 'left' ? 'bg-indigo-100 text-indigo-800' : 'text-gray-500 hover:text-indigo-700'}`} onClick={(e) => { e.preventDefault(); setMetadata(prev => ({ ...prev, schoolNameAlignment: 'left' })); }}>
-                                                    <AlignLeft className="w-3 h-3" />
-                                                </Button>
-                                                <Button variant="ghost" size="sm" className={`h-6 w-6 p-0 ${!metadata.schoolNameAlignment || metadata.schoolNameAlignment === 'center' ? 'bg-indigo-100 text-indigo-800' : 'text-gray-500 hover:text-indigo-700'}`} onClick={(e) => { e.preventDefault(); setMetadata(prev => ({ ...prev, schoolNameAlignment: 'center' })); }}>
-                                                    <AlignCenter className="w-3 h-3" />
-                                                </Button>
-                                                <Button variant="ghost" size="sm" className={`h-6 w-6 p-0 ${metadata.schoolNameAlignment === 'right' ? 'bg-indigo-100 text-indigo-800' : 'text-gray-500 hover:text-indigo-700'}`} onClick={(e) => { e.preventDefault(); setMetadata(prev => ({ ...prev, schoolNameAlignment: 'right' })); }}>
-                                                    <AlignRight className="w-3 h-3" />
-                                                </Button>
-                                            </div>
-                                            {/* Size */}
-                                            <div className="flex items-center gap-1 border-l border-gray-200 pl-4">
-                                                <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-gray-500 hover:text-indigo-700" onClick={(e) => {
-                                                    e.preventDefault();
-                                                    setMetadata(prev => ({ ...prev, schoolNameSize: Math.max(10, (prev.schoolNameSize || 24) - 2) }));
-                                                }}>
-                                                    <Minus className="w-3 h-3" />
-                                                </Button>
-                                                <span className="text-[10px] text-gray-600 w-8 text-center">{metadata.schoolNameSize || 24}pt</span>
-                                                <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-gray-500 hover:text-indigo-700" onClick={(e) => {
-                                                    e.preventDefault();
-                                                    setMetadata(prev => ({ ...prev, schoolNameSize: Math.min(72, (prev.schoolNameSize || 24) + 2) }));
-                                                }}>
-                                                    <Plus className="w-3 h-3" />
-                                                </Button>
-                                            </div>
-                                        </div>
-                                    </div>
                                 </div>
                                 <div className="space-y-2">
                                     <Label className="flex justify-between items-center">
@@ -740,6 +745,10 @@ function BuilderContent() {
                                     <Label>Time Allowed</Label>
                                     <Input name="timeAllowed" value={metadata.timeAllowed} onChange={handleMetadataChange} />
                                 </div>
+                                <div className="space-y-2">
+                                    <Label>Time Limit (Minutes)</Label>
+                                    <Input type="number" min="0" name="timeLimit" value={metadata.timeLimit || ""} onChange={handleMetadataChange} placeholder="e.g. 60 for 1 hr" />
+                                </div>
                                 <div className="space-y-2 col-span-2">
                                     <Label>Instructions (Optional)</Label>
                                     <Input name="instructions" value={metadata.instructions} onChange={handleMetadataChange} />
@@ -768,28 +777,16 @@ function BuilderContent() {
                                         Allocate blank lines for answers on the printed paper
                                     </Label>
                                 </div>
-                                <div className="col-span-2 flex items-center space-x-2">
+                                <div className="col-span-2 flex items-center space-x-2 mt-2">
                                     <input
                                         type="checkbox"
-                                        id="showAnswerKeyCheckbox"
-                                        checked={metadata.showAnswerKey === true}
-                                        onChange={(e) => setMetadata({ ...metadata, showAnswerKey: e.target.checked })}
+                                        id="showAnswersCheckbox"
+                                        checked={metadata.showAnswers === true}
+                                        onChange={(e) => setMetadata({ ...metadata, showAnswers: e.target.checked })}
                                         className="h-4 w-4 rounded border-gray-300 text-green-600 focus:ring-green-600 cursor-pointer"
                                     />
-                                    <Label htmlFor="showAnswerKeyCheckbox" className="font-medium text-gray-700 cursor-pointer">
-                                        Show answer key on the printed paper
-                                    </Label>
-                                </div>
-                                <div className="col-span-2 flex items-center space-x-2">
-                                    <input
-                                        type="checkbox"
-                                        id="showQuestionNumbersCheckbox"
-                                        checked={metadata.showQuestionNumbers !== false}
-                                        onChange={(e) => setMetadata({ ...metadata, showQuestionNumbers: e.target.checked })}
-                                        className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-600 cursor-pointer"
-                                    />
-                                    <Label htmlFor="showQuestionNumbersCheckbox" className="font-medium text-gray-700 cursor-pointer">
-                                        Show question numbers (e.g. 1., 2., 3.) on the printed paper
+                                    <Label htmlFor="showAnswersCheckbox" className="font-medium text-gray-700 cursor-pointer">
+                                        Show Answers / Key on the printed paper
                                     </Label>
                                 </div>
                             </div>
@@ -925,10 +922,17 @@ function BuilderContent() {
                                 value={smartPasteText}
                                 onChange={(e) => setSmartPasteText(e.target.value)}
                             />
-                            <Button onClick={handleSmartPaste} disabled={isParsing} className="w-full bg-indigo-600 hover:bg-indigo-700">
-                                {isParsing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
-                                {isParsing ? "AI is Thinking..." : "Generate Magic Blocks"}
-                            </Button>
+                            
+                            <div className="flex gap-2 flex-col sm:flex-row">
+                                <Button onClick={handleSmartPaste} disabled={isParsing || isGeneratingExam} className="flex-1 bg-indigo-600 hover:bg-indigo-700">
+                                    {isParsing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+                                    {isParsing ? "Extracting..." : "Extract Loose Questions"}
+                                </Button>
+                                <Button onClick={handleGenerateFullExam} disabled={isParsing || isGeneratingExam} className="flex-1 bg-fuchsia-600 hover:bg-fuchsia-700">
+                                    {isGeneratingExam ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+                                    {isGeneratingExam ? "Writing Exam..." : "Generate 50-Mark Syllabus Exam"}
+                                </Button>
+                            </div>
                         </section>
 
                         {/* Phase B: Step 2 - Question Factory */}
@@ -1022,23 +1026,8 @@ function BuilderContent() {
                                                                             />
                                                                             <span className="font-semibold text-xs">marks</span>
                                                                         </div>
-                                                                        <div className="flex items-center gap-3 px-2 border-r border-gray-200 mr-1">
-                                                                            <label className="flex items-center gap-1.5 cursor-pointer" title="Make question number optional / hide number in output">
-                                                                                <span className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider">Show Number</span>
-                                                                                <input
-                                                                                    type="checkbox"
-                                                                                    checked={q.hideNumber !== true && q.content?.hideNumber !== true}
-                                                                                    onChange={(e) => {
-                                                                                        const hide = !e.target.checked;
-                                                                                        updateQuestion(q.id, {
-                                                                                            hideNumber: hide,
-                                                                                            content: { ...q.content, hideNumber: hide }
-                                                                                        });
-                                                                                    }}
-                                                                                    className="h-3.5 w-3.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-600"
-                                                                                />
-                                                                            </label>
-                                                                            <label className="flex items-center gap-1.5 cursor-pointer">
+                                                                        <div className="flex flex-col items-end gap-1 px-2 border-r border-gray-200 mr-1">
+                                                                            <label className="flex items-center gap-2 cursor-pointer">
                                                                                 <span className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider">Make optional (OR)</span>
                                                                                 <input
                                                                                     type="checkbox"
@@ -1065,8 +1054,8 @@ function BuilderContent() {
                                                                             placeholder="Enter question text here..."
                                                                             value={q.content.questionText || ""}
                                                                             onChange={(e) => updateQuestion(q.id, { content: { ...q.content, questionText: e.target.value } })}
-                                                                            className="resize-y min-h-[64px] leading-relaxed"
-                                                                            rows={3}
+                                                                            className="resize-none"
+                                                                            rows={2}
                                                                         />
                                                                         <div className="flex items-center gap-4 mt-1">
                                                                             <label className="flex items-center gap-2 cursor-pointer text-sm text-indigo-600 hover:text-indigo-800 bg-indigo-50 px-3 py-1.5 rounded-md border border-indigo-100 transition-colors w-fit">
@@ -1200,92 +1189,52 @@ function BuilderContent() {
                                                                 )}
 
                                                                 {q.type === "MATCH" && (
-                                                                    <div className="space-y-3 mt-4 bg-gray-50/70 p-3 rounded-lg border border-gray-200">
-                                                                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-gray-200">
-                                                                            <label className="flex items-center gap-2 cursor-pointer">
-                                                                                <input
-                                                                                    type="checkbox"
-                                                                                    checked={q.content.showAnswerColumn !== false}
-                                                                                    onChange={(e) => updateQuestion(q.id, { content: { ...q.content, showAnswerColumn: e.target.checked } })}
-                                                                                    className="h-3.5 w-3.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-600"
-                                                                                />
-                                                                                <span className="text-xs font-semibold text-gray-700">Include "Answer" column for student responses</span>
-                                                                            </label>
-                                                                            {q.content.showAnswerColumn !== false && (
-                                                                                <div className="flex items-center gap-2 text-xs">
-                                                                                    <span className="text-gray-500 font-medium">Format:</span>
-                                                                                    <select
-                                                                                        value={q.content.answerFormat || "bracket"}
-                                                                                        onChange={(e) => updateQuestion(q.id, { content: { ...q.content, answerFormat: e.target.value } })}
-                                                                                        className="text-xs bg-white border border-gray-300 rounded px-2 py-1 font-medium text-gray-700 cursor-pointer"
-                                                                                    >
-                                                                                        <option value="bracket">1. (   )</option>
-                                                                                        <option value="dash">(1) - (   )</option>
-                                                                                        <option value="line">1. ______</option>
-                                                                                    </select>
-                                                                                </div>
-                                                                            )}
+                                                                    <div className="space-y-2 mt-4">
+                                                                        <div className="flex justify-between items-center text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 px-1">
+                                                                            <span className="w-1/2">Column A</span>
+                                                                            <span className="w-1/2 pl-4">Column B</span>
                                                                         </div>
-
-                                                                        <div className="flex justify-between items-center text-xs font-bold text-gray-500 uppercase tracking-wider px-1">
-                                                                            <span className="w-5/12">Column A</span>
-                                                                            <span className="w-5/12 pl-2">Column B</span>
-                                                                            {q.content.showAnswerColumn !== false && (
-                                                                                <span className="w-2/12 pl-2 text-right">Answer</span>
-                                                                            )}
-                                                                        </div>
-                                                                        {(q.content.pairs || []).map((pair: any, pIndex: number) => {
-                                                                            let ansTag = `${pIndex + 1}. (   )`;
-                                                                            if (q.content.answerFormat === "dash") ansTag = `(${pIndex + 1}) - (   )`;
-                                                                            else if (q.content.answerFormat === "line") ansTag = `${pIndex + 1}. ___`;
-
-                                                                            return (
-                                                                                <div key={pIndex} className="flex gap-2 items-center">
-                                                                                    <div className="flex-1 flex items-center gap-2">
-                                                                                        <span className="text-xs font-bold text-gray-400 w-5">{pIndex + 1}.</span>
-                                                                                        <Input
-                                                                                            className="flex-1 text-sm h-8"
-                                                                                            placeholder="Item"
-                                                                                            value={pair.left}
-                                                                                            onChange={(e) => {
-                                                                                                const newPairs = [...(q.content.pairs || [])];
-                                                                                                newPairs[pIndex] = { ...newPairs[pIndex], left: e.target.value };
-                                                                                                updateQuestion(q.id, { content: { ...q.content, pairs: newPairs } });
-                                                                                            }}
-                                                                                        />
-                                                                                    </div>
-                                                                                    <div className="flex-1 flex items-center gap-2">
-                                                                                        <span className="text-xs font-bold text-gray-400 w-5">({String.fromCharCode(97 + pIndex)})</span>
-                                                                                        <Input
-                                                                                            className="flex-1 text-sm h-8"
-                                                                                            placeholder="Match"
-                                                                                            value={pair.right}
-                                                                                            onChange={(e) => {
-                                                                                                const newPairs = [...(q.content.pairs || [])];
-                                                                                                newPairs[pIndex] = { ...newPairs[pIndex], right: e.target.value };
-                                                                                                updateQuestion(q.id, { content: { ...q.content, pairs: newPairs } });
-                                                                                            }}
-                                                                                        />
-                                                                                    </div>
-                                                                                    {q.content.showAnswerColumn !== false && (
-                                                                                        <div className="w-20 text-xs font-mono font-medium text-gray-500 bg-white border border-dashed border-gray-300 rounded px-2 py-1.5 text-center shrink-0">
-                                                                                            {ansTag}
-                                                                                        </div>
-                                                                                    )}
-                                                                                    <Button
-                                                                                        variant="ghost"
-                                                                                        size="icon"
-                                                                                        className="h-8 w-8 text-red-400 hover:text-red-600 shrink-0"
-                                                                                        onClick={() => {
-                                                                                            const newPairs = (q.content.pairs || []).filter((_: any, i: number) => i !== pIndex);
+                                                                        {(q.content.pairs || []).map((pair: any, pIndex: number) => (
+                                                                            <div key={pIndex} className="flex gap-2 items-center">
+                                                                                <div className="flex-1 flex items-center gap-2">
+                                                                                    <span className="text-xs font-bold text-gray-400 w-4">{pIndex + 1}.</span>
+                                                                                    <Input
+                                                                                        className="flex-1 text-sm h-8"
+                                                                                        placeholder="Item"
+                                                                                        value={pair.left}
+                                                                                        onChange={(e) => {
+                                                                                            const newPairs = [...(q.content.pairs || [])];
+                                                                                            newPairs[pIndex] = { ...newPairs[pIndex], left: e.target.value };
                                                                                             updateQuestion(q.id, { content: { ...q.content, pairs: newPairs } });
                                                                                         }}
-                                                                                    >
-                                                                                        <Trash2 className="h-4 w-4" />
-                                                                                    </Button>
+                                                                                    />
                                                                                 </div>
-                                                                            );
-                                                                        })}
+                                                                                <div className="flex-1 flex items-center gap-2">
+                                                                                    <span className="text-xs font-bold text-gray-400 w-4">({String.fromCharCode(97 + pIndex)})</span>
+                                                                                    <Input
+                                                                                        className="flex-1 text-sm h-8"
+                                                                                        placeholder="Match"
+                                                                                        value={pair.right}
+                                                                                        onChange={(e) => {
+                                                                                            const newPairs = [...(q.content.pairs || [])];
+                                                                                            newPairs[pIndex] = { ...newPairs[pIndex], right: e.target.value };
+                                                                                            updateQuestion(q.id, { content: { ...q.content, pairs: newPairs } });
+                                                                                        }}
+                                                                                    />
+                                                                                </div>
+                                                                                <Button
+                                                                                    variant="ghost"
+                                                                                    size="icon"
+                                                                                    className="h-8 w-8 text-red-400 hover:text-red-600 shrink-0"
+                                                                                    onClick={() => {
+                                                                                        const newPairs = (q.content.pairs || []).filter((_: any, i: number) => i !== pIndex);
+                                                                                        updateQuestion(q.id, { content: { ...q.content, pairs: newPairs } });
+                                                                                    }}
+                                                                                >
+                                                                                    <Trash2 className="h-4 w-4" />
+                                                                                </Button>
+                                                                            </div>
+                                                                        ))}
                                                                         <Button
                                                                             variant="outline"
                                                                             size="sm"
@@ -1295,7 +1244,7 @@ function BuilderContent() {
                                                                                 updateQuestion(q.id, { content: { ...q.content, pairs: newPairs } });
                                                                             }}
                                                                         >
-                                                                            <Plus className="w-3.5 h-3.5 mr-1" /> Add Row
+                                                                            <Plus className="w-3 h-3 mr-1" /> Add Pair
                                                                         </Button>
                                                                     </div>
                                                                 )}
@@ -1545,6 +1494,12 @@ function BuilderContent() {
                                 {status !== "DRAFT" && (
                                     <div className="text-gray-500 italic mt-2 mr-4">Paper is locked under review.</div>
                                 )}
+                                <Button variant="outline" onClick={() => generateAnswerKeyPdf(metadata, questions)} className="ml-4 text-emerald-600 border-emerald-200 hover:bg-emerald-50"><Download className="w-4 h-4 mr-2" /> Answer Key</Button>
+                                {questions.some(q => q.type === "MCQ") && (
+                                    <Button variant="outline" onClick={() => generateOmrPdf(metadata, questions)} className="ml-4"><Circle className="w-4 h-4 mr-2" /> Export OMR</Button>
+                                )}
+                                <Button variant="outline" onClick={() => generateDocx(metadata, questions)} className="ml-4"><Download className="w-4 h-4 mr-2" /> Export DOCX</Button>
+                                <Button className="bg-indigo-600 hover:bg-indigo-700 ml-4" onClick={generatePdfViaBrowser}><Download className="w-4 h-4 mr-2" /> Print PDF</Button>
                                 <Button className="bg-emerald-600 hover:bg-emerald-700 ml-4" onClick={() => setShowPublishModal(true)}><Globe className="w-4 h-4 mr-2" /> Publish Online</Button>
                             </>
                         )}
@@ -1627,40 +1582,29 @@ function BuilderContent() {
                         {/* CLASSIC TEMPLATE (Default) */}
                         {(!metadata.headerTemplate || metadata.headerTemplate === 'classic') && (
                             <div className="border-b-2 border-black pb-2 mb-3">
-                                <div className="flex items-stretch gap-3">
-                                    {/* Logo - left aligned, compact */}
+                                <div className="mb-0">
                                     {metadata.schoolLogo && (
-                                        <div className="flex-shrink-0 flex items-center">
-                                            <img
-                                                src={metadata.schoolLogo}
-                                                alt="School Logo"
-                                                style={{
-                                                    width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '72px',
-                                                    height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : '72px'
-                                                }}
-                                                className="object-contain"
-                                            />
+                                        <div className={`w-full flex mb-2 ${metadata.schoolLogoAlignment === 'left' ? 'justify-start' : metadata.schoolLogoAlignment === 'right' ? 'justify-end' : 'justify-center'}`}>
+                                            <img src={metadata.schoolLogo} alt="School Logo" style={{ width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '80px', height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : 'auto' }} className="object-contain" />
                                         </div>
                                     )}
-                                    {/* Text block - school name + 2-row info grid */}
-                                    <div className="flex-1 flex flex-col justify-center">
-                                        <h1 className="font-bold text-center leading-tight" style={{ fontSize: `${metadata.schoolNameSize || 18}pt` }}>
-                                            {metadata.schoolName || "School/Institution Name"}
-                                        </h1>
-                                        <div className="grid grid-cols-3 items-center w-full text-[11pt] font-bold mt-1">
-                                            <div className="text-left">STD: {metadata.standard || '__________'}</div>
-                                            <div className="text-center uppercase">{metadata.examName || '__________'}</div>
-                                            <div className="text-right">TIME:{metadata.timeAllowed || '__________'}</div>
-                                        </div>
-                                        <div className="grid grid-cols-3 items-center w-full text-[11pt] font-bold">
-                                            <div className="text-left">DATE:{metadata.date ? new Date(metadata.date).toLocaleDateString() : '__________'}</div>
-                                            <div className="text-center uppercase">SUBJECT: {metadata.subject || '__________'}</div>
-                                            <div className="text-right">MARKS:{metadata.totalMarks}</div>
-                                        </div>
-                                    </div>
+                                    <h1 className="text-2xl font-bold text-center">{metadata.schoolName || "School/Institution Name"}</h1>
                                 </div>
+
+                                <div className="grid grid-cols-3 items-center w-full text-[13pt] font-bold mb-1">
+                                    <div className="text-left w-full">DATE: {metadata.date ? new Date(metadata.date).toLocaleDateString() : '__________'}</div>
+                                    <div className="text-center w-full uppercase">SUB: - {metadata.subject || '__________'}</div>
+                                    <div className="text-right w-full">TOTAL MARKS: {metadata.totalMarks}</div>
+                                </div>
+
+                                <div className="grid grid-cols-3 items-center w-full text-[13pt] font-bold">
+                                    <div className="text-left w-full uppercase">STD: {metadata.standard || '__________'}</div>
+                                    <div className="text-center w-full uppercase">{metadata.examName || '__________'}</div>
+                                    <div className="text-right w-full uppercase">TIME: {metadata.timeAllowed || '__________'}</div>
+                                </div>
+
                                 {metadata.instructions && (
-                                    <div className="text-center mt-2 text-sm italic font-medium">
+                                    <div className="text-center mt-3 text-sm italic font-medium">
                                         Instructions: {metadata.instructions}
                                     </div>
                                 )}
@@ -1677,7 +1621,7 @@ function BuilderContent() {
                                                 <img src={metadata.schoolLogo} alt="School Logo" style={{ width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '60px', height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : 'auto' }} className="object-contain" />
                                             </div>
                                         )}
-                                        <h1 className="font-black tracking-tight text-gray-900 leading-none mb-1" style={{ textAlign: metadata.schoolNameAlignment || 'left', fontSize: `${metadata.schoolNameSize || 24}pt` }}>{metadata.schoolName || "Institution Name"}</h1>
+                                        <h1 className="text-3xl font-black tracking-tight text-gray-900 leading-none mb-1">{metadata.schoolName || "Institution Name"}</h1>
                                         <h2 className="text-xl font-bold text-gray-700 tracking-wide uppercase">{metadata.examName || "EXAMINATION"} • {metadata.subject || "SUBJECT"}</h2>
                                     </div>
                                     <div className="text-right text-[11pt] font-semibold text-gray-600 flex flex-col items-end justify-center bg-gray-50 p-3 rounded-lg border border-gray-200 min-w-[200px]">
@@ -1712,7 +1656,7 @@ function BuilderContent() {
                                             <img src={metadata.schoolLogo} alt="School Logo" style={{ width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '70px', height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : 'auto' }} className="object-contain" />
                                         </div>
                                     )}
-                                    <h1 className="tracking-[0.15em] font-bold uppercase mb-2" style={{ textAlign: metadata.schoolNameAlignment || 'center', fontSize: `${metadata.schoolNameSize || 24}pt` }}>{metadata.schoolName || "INSTITUTION NAME"}</h1>
+                                    <h1 className="text-3xl tracking-[0.15em] font-bold uppercase mb-2">{metadata.schoolName || "INSTITUTION NAME"}</h1>
                                     <h2 className="text-xl italic font-medium mb-1">{metadata.examName || "Examination Paper"} — {metadata.subject || "Subject"}</h2>
 
                                     <div className="flex justify-center items-center gap-8 mt-4 text-[12pt] font-semibold border-t border-gray-300 pt-2">
@@ -1740,7 +1684,7 @@ function BuilderContent() {
                                     {metadata.schoolLogo && (
                                         <img src={metadata.schoolLogo} alt="School Logo" style={{ width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '40px', height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : 'auto' }} className="object-contain opacity-80" />
                                     )}
-                                    <h1 className="font-medium text-gray-500 tracking-wider uppercase" style={{ textAlign: metadata.schoolNameAlignment || 'left', fontSize: `${metadata.schoolNameSize || 24}pt` }}>{metadata.schoolName || "Institution Name"}</h1>
+                                    <h1 className="text-xl font-medium text-gray-500 tracking-wider uppercase">{metadata.schoolName || "Institution Name"}</h1>
                                 </div>
                                 <h2 className="text-4xl font-light text-black mb-4">{metadata.examName || "Examination"} <span className="text-gray-400 font-thin">|</span> <span className="font-medium text-gray-800">{metadata.subject || "Subject"}</span></h2>
 
@@ -1832,8 +1776,8 @@ function BuilderContent() {
                                             {q.type !== "MATCH" && (
                                                 <div className="font-medium">
                                                     <div className="flex justify-between items-start gap-4">
-                                                        <p className="text-justify flex-1 whitespace-pre-wrap">
-                                                            {!q.hideNumber && !q.content?.hideNumber && metadata.showQuestionNumbers !== false && !/^\d+[\.\)]/.test((q.content.questionText || "").trim()) && (
+                                                        <p className="text-justify flex-1">
+                                                            {!/^\d+[\.\)]/.test((q.content.questionText || "").trim()) && (
                                                                 <span className="font-bold mr-1">{q.sequenceOrder}.</span>
                                                             )}
                                                             {q.content.questionText || "__________________________"}
@@ -1868,7 +1812,7 @@ function BuilderContent() {
                                                 return (
                                                     <div className={`grid ${gridClass} gap-y-1 gap-x-4 mt-1 ml-2 w-full text-[11pt]`}>
                                                         {(q.content.options || []).map((opt: string, optI: number) => {
-                                                            const isCorrect = metadata.showAnswerKey === true && typeof q.content.correctIndex === 'number' && q.content.correctIndex === optI;
+                                                            const isCorrect = metadata.showAnswers === true && typeof q.content.correctIndex === 'number' && q.content.correctIndex === optI;
                                                             return (
                                                                 <div key={optI} className={`flex items-start ${isCorrect ? 'bg-green-50 py-0.5 px-1 -ml-1 rounded' : ''}`}>
                                                                     <span className={`mr-2 whitespace-nowrap ${isCorrect ? 'font-bold text-green-700' : ''}`}>({String.fromCharCode(97 + optI)})</span>
@@ -1890,36 +1834,20 @@ function BuilderContent() {
 
                                             {q.type === "MATCH" && (
                                                 <div className="mt-1 ml-4">
-                                                    <table className="w-full max-w-xl text-sm border-collapse">
+                                                    <table className="w-full max-w-lg text-sm border-collapse">
                                                         <thead>
                                                             <tr>
-                                                                <th className={`font-bold border-b border-black text-left py-1 ${q.content.showAnswerColumn !== false ? "w-[38%]" : "w-1/2"}`}>Column A</th>
-                                                                <th className={`font-bold border-b border-black text-left py-1 px-4 ${q.content.showAnswerColumn !== false ? "w-[38%]" : "w-1/2"}`}>Column B</th>
-                                                                {q.content.showAnswerColumn !== false && (
-                                                                    <th className="font-bold border-b border-black text-left py-1 px-4 w-[24%]">Answer</th>
-                                                                )}
+                                                                <th className="font-bold border-b border-black text-left py-1 w-1/2">Column A</th>
+                                                                <th className="font-bold border-b border-black text-left py-1 px-4 w-1/2">Column B</th>
                                                             </tr>
                                                         </thead>
                                                         <tbody>
-                                                            {(q.content.pairs || []).map((pair: any, pIndex: number) => {
-                                                                let ansDisplay = `${pIndex + 1}. (       )`;
-                                                                if (q.content.answerFormat === "dash") {
-                                                                    ansDisplay = `(${pIndex + 1}) - (       )`;
-                                                                } else if (q.content.answerFormat === "line") {
-                                                                    ansDisplay = `${pIndex + 1}. ________`;
-                                                                }
-                                                                return (
-                                                                    <tr key={pIndex}>
-                                                                        <td className="py-1 pr-4">{pIndex + 1}. {pair.left}</td>
-                                                                        <td className="py-1 px-4">({String.fromCharCode(97 + pIndex)}) {pair.right}</td>
-                                                                        {q.content.showAnswerColumn !== false && (
-                                                                            <td className="py-1 px-4 whitespace-nowrap font-medium">
-                                                                                {ansDisplay}
-                                                                            </td>
-                                                                        )}
-                                                                    </tr>
-                                                                );
-                                                            })}
+                                                            {(q.content.pairs || []).map((pair: any, pIndex: number) => (
+                                                                <tr key={pIndex}>
+                                                                    <td className="py-1 pr-4">{pIndex + 1}. {pair.left}</td>
+                                                                    <td className="py-1 pl-4">({String.fromCharCode(97 + pIndex)}) {pair.right}</td>
+                                                                </tr>
+                                                            ))}
                                                         </tbody>
                                                     </table>
                                                 </div>
@@ -1949,7 +1877,7 @@ function BuilderContent() {
                                                         return (
                                                             <div className={`grid ${gridClass} gap-y-1 gap-x-4 mt-1 ml-2 w-full text-[11pt]`}>
                                                                 {(q.content.options || []).map((opt: string, optI: number) => {
-                                                                    const isCorrect = metadata.showAnswerKey === true && typeof q.content.correctIndex === 'number' && q.content.correctIndex === optI;
+                                                                    const isCorrect = metadata.showAnswers === true && typeof q.content.correctIndex === 'number' && q.content.correctIndex === optI;
                                                                     return opt.trim() !== "" ? (
                                                                         <div key={optI} className={`flex items-start ${isCorrect ? 'bg-green-50 py-0.5 px-1 -ml-1 rounded' : ''}`}>
                                                                             <span className={`mr-2 whitespace-nowrap ${isCorrect ? 'font-bold text-green-700' : ''}`}>({String.fromCharCode(97 + optI)})</span>
@@ -1962,18 +1890,18 @@ function BuilderContent() {
                                                     })()}
                                                 </div>
                                             )}
-                                            {metadata.showAnswerKey === true && q.content.solutionText && (
+                                            {metadata.showAnswers === true && q.content.solutionText && (
                                                 <div className="mt-2 ml-4 p-2 bg-green-50 text-green-800 italic border-l-2 border-green-500 rounded text-[11pt]">
                                                     <span className="font-bold mr-1">Solution:</span>
                                                     {q.content.solutionText}
                                                 </div>
                                             )}
-                                            {metadata.showAnswerKey === true && q.type === "TF" && typeof q.content.isTrue === 'boolean' && (
+                                            {metadata.showAnswers === true && q.type === "TF" && typeof q.content.isTrue === 'boolean' && (
                                                 <div className="mt-1 ml-4 text-[11pt] font-bold text-green-700">
                                                     Answer: {q.content.isTrue ? "True" : "False"}
                                                 </div>
                                             )}
-                                            {metadata.showAnswerKey === true && q.type === "MCQ" && typeof q.content.correctIndex === 'number' && q.content.options && q.content.options[q.content.correctIndex] && (
+                                            {metadata.showAnswers === true && q.type === "MCQ" && typeof q.content.correctIndex === 'number' && q.content.options && q.content.options[q.content.correctIndex] && (
                                                 <div className="mt-1 ml-4 text-[11pt] font-bold text-green-700">
                                                     Answer: ({String.fromCharCode(97 + q.content.correctIndex)}) {q.content.options[q.content.correctIndex]}
                                                 </div>
@@ -2036,40 +1964,29 @@ function BuilderContent() {
                                         {/* CLASSIC TEMPLATE (Default) */}
                                         {(!metadata.headerTemplate || metadata.headerTemplate === 'classic') && (
                                             <div className="border-b-2 border-black pb-2 mb-3">
-                                                <div className="flex items-stretch gap-3">
-                                                    {/* Logo - left aligned, compact */}
+                                                <div className="mb-0">
                                                     {metadata.schoolLogo && (
-                                                        <div className="flex-shrink-0 flex items-center">
-                                                            <img
-                                                                src={metadata.schoolLogo}
-                                                                alt="School Logo"
-                                                                style={{
-                                                                    width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '72px',
-                                                                    height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : '72px'
-                                                                }}
-                                                                className="object-contain"
-                                                            />
+                                                        <div className={`w-full flex mb-2 ${metadata.schoolLogoAlignment === 'left' ? 'justify-start' : metadata.schoolLogoAlignment === 'right' ? 'justify-end' : 'justify-center'}`}>
+                                                            <img src={metadata.schoolLogo} alt="School Logo" style={{ width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '80px', height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : 'auto' }} className="object-contain" />
                                                         </div>
                                                     )}
-                                                    {/* Text block - school name + 2-row info grid */}
-                                                    <div className="flex-1 flex flex-col justify-center">
-                                                        <h1 className="font-bold text-center leading-tight" style={{ fontSize: `${metadata.schoolNameSize || 18}pt` }}>
-                                                            {metadata.schoolName || "School/Institution Name"}
-                                                        </h1>
-                                                        <div className="grid grid-cols-3 items-center w-full text-[11pt] font-bold mt-1">
-                                                            <div className="text-left">STD: {metadata.standard || '__________'}</div>
-                                                            <div className="text-center uppercase">{metadata.examName || '__________'}</div>
-                                                            <div className="text-right">TIME:{metadata.timeAllowed || '__________'}</div>
-                                                        </div>
-                                                        <div className="grid grid-cols-3 items-center w-full text-[11pt] font-bold">
-                                                            <div className="text-left">DATE:{metadata.date ? new Date(metadata.date).toLocaleDateString() : '__________'}</div>
-                                                            <div className="text-center uppercase">SUBJECT: {metadata.subject || '__________'}</div>
-                                                            <div className="text-right">MARKS:{metadata.totalMarks}</div>
-                                                        </div>
-                                                    </div>
+                                                    <h1 className="text-2xl font-bold text-center">{metadata.schoolName || "School/Institution Name"}</h1>
                                                 </div>
+
+                                                <div className="grid grid-cols-3 items-center w-full text-[13pt] font-bold mb-1">
+                                                    <div className="text-left w-full">DATE: {metadata.date ? new Date(metadata.date).toLocaleDateString() : '__________'}</div>
+                                                    <div className="text-center w-full uppercase">SUB: - {metadata.subject || '__________'}</div>
+                                                    <div className="text-right w-full">TOTAL MARKS: {metadata.totalMarks}</div>
+                                                </div>
+
+                                                <div className="grid grid-cols-3 items-center w-full text-[13pt] font-bold">
+                                                    <div className="text-left w-full uppercase">STD: {metadata.standard || '__________'}</div>
+                                                    <div className="text-center w-full uppercase">{metadata.examName || '__________'}</div>
+                                                    <div className="text-right w-full uppercase">TIME: {metadata.timeAllowed || '__________'}</div>
+                                                </div>
+
                                                 {metadata.instructions && (
-                                                    <div className="text-center mt-2 text-sm italic font-medium">
+                                                    <div className="text-center mt-3 text-sm italic font-medium">
                                                         Instructions: {metadata.instructions}
                                                     </div>
                                                 )}
@@ -2086,7 +2003,7 @@ function BuilderContent() {
                                                                 <img src={metadata.schoolLogo} alt="School Logo" style={{ width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '60px', height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : 'auto' }} className="object-contain" />
                                                             </div>
                                                         )}
-                                                        <h1 className="font-black tracking-tight text-gray-900 leading-none mb-1" style={{ textAlign: metadata.schoolNameAlignment || 'left', fontSize: `${metadata.schoolNameSize || 24}pt` }}>{metadata.schoolName || "Institution Name"}</h1>
+                                                        <h1 className="text-3xl font-black tracking-tight text-gray-900 leading-none mb-1">{metadata.schoolName || "Institution Name"}</h1>
                                                         <h2 className="text-xl font-bold text-gray-700 tracking-wide uppercase">{metadata.examName || "EXAMINATION"} • {metadata.subject || "SUBJECT"}</h2>
                                                     </div>
                                                     <div className="text-right text-[11pt] font-semibold text-gray-600 flex flex-col items-end justify-center bg-gray-50 p-3 rounded-lg border border-gray-200 min-w-[200px]">
@@ -2121,7 +2038,7 @@ function BuilderContent() {
                                                             <img src={metadata.schoolLogo} alt="School Logo" style={{ width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '70px', height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : 'auto' }} className="object-contain" />
                                                         </div>
                                                     )}
-                                                    <h1 className="tracking-[0.15em] font-bold uppercase mb-2" style={{ textAlign: metadata.schoolNameAlignment || 'center', fontSize: `${metadata.schoolNameSize || 24}pt` }}>{metadata.schoolName || "INSTITUTION NAME"}</h1>
+                                                    <h1 className="text-3xl tracking-[0.15em] font-bold uppercase mb-2">{metadata.schoolName || "INSTITUTION NAME"}</h1>
                                                     <h2 className="text-xl italic font-medium mb-1">{metadata.examName || "Examination Paper"} — {metadata.subject || "Subject"}</h2>
 
                                                     <div className="flex justify-center items-center gap-8 mt-4 text-[12pt] font-semibold border-t border-gray-300 pt-2">
@@ -2149,7 +2066,7 @@ function BuilderContent() {
                                                     {metadata.schoolLogo && (
                                                         <img src={metadata.schoolLogo} alt="School Logo" style={{ width: metadata.schoolLogoWidth ? `${metadata.schoolLogoWidth}px` : '40px', height: metadata.schoolLogoHeight ? `${metadata.schoolLogoHeight}px` : 'auto' }} className="object-contain opacity-80" />
                                                     )}
-                                                    <h1 className="font-medium text-gray-500 tracking-wider uppercase" style={{ textAlign: metadata.schoolNameAlignment || 'left', fontSize: `${metadata.schoolNameSize || 24}pt` }}>{metadata.schoolName || "Institution Name"}</h1>
+                                                    <h1 className="text-xl font-medium text-gray-500 tracking-wider uppercase">{metadata.schoolName || "Institution Name"}</h1>
                                                 </div>
                                                 <h2 className="text-4xl font-light text-black mb-4">{metadata.examName || "Examination"} <span className="text-gray-400 font-thin">|</span> <span className="font-medium text-gray-800">{metadata.subject || "Subject"}</span></h2>
 
@@ -2262,11 +2179,11 @@ function BuilderContent() {
                                                         {q.type !== "MATCH" && (
                                                             <div className="font-medium">
                                                                 <div className="flex justify-between items-start gap-4">
-                                                                    <p className="text-justify flex-1 whitespace-pre-wrap">
-                                                                            {!q.hideNumber && !q.content?.hideNumber && metadata.showQuestionNumbers !== false && !/^\d+[\.\)]/.test((q.content.questionText || "").trim()) && (
+                                                                    <p className="text-justify flex-1">
+                                                                            {!/^\d+[\.\)]/.test((q.content.questionText || "").trim()) && (
                                                                                 <span className="font-bold mr-1">{q.sequenceOrder}.</span>
                                                                             )}
-                                                                            <Latex>{safeLatexText(q.content.questionText || "__________________________")}</Latex>
+                                                                            <Latex>{q.content.questionText || "__________________________"}</Latex>
                                                                         </p>
                                                                     {q.type === "TF" && (
                                                                         <span className="font-mono font-bold tracking-widest flex-shrink-0 pt-0.5">[    ]</span>
@@ -2296,11 +2213,11 @@ function BuilderContent() {
                                                             return (
                                                                 <div className={`grid ${gridClass} gap-y-1 gap-x-4 mt-1 ml-2 w-full text-[11pt]`}>
                                                                     {(q.content.options || []).map((opt: string, optI: number) => {
-                                                                        const isCorrect = metadata.showAnswerKey === true && typeof q.content.correctIndex === 'number' && q.content.correctIndex === optI;
+                                                                        const isCorrect = metadata.showAnswers === true && typeof q.content.correctIndex === 'number' && q.content.correctIndex === optI;
                                                                         return (
                                                                             <div key={optI} className={`flex items-start ${isCorrect ? 'bg-green-50 py-0.5 px-1 -ml-1 rounded' : ''}`}>
                                                                                 <span className={`mr-2 whitespace-nowrap ${isCorrect ? 'font-bold text-green-700' : ''}`}>({String.fromCharCode(97 + optI)})</span>
-                                                                                <span className={`break-words ${isCorrect ? 'font-bold text-green-700' : ''}`}><Latex>{safeLatexText(opt)}</Latex></span>
+                                                                                <span className={`break-words ${isCorrect ? 'font-bold text-green-700' : ''}`}><Latex>{opt}</Latex></span>
                                                                             </div>
                                                                         );
                                                                     })}
@@ -2318,36 +2235,20 @@ function BuilderContent() {
 
                                                         {q.type === "MATCH" && (
                                                             <div className="mt-1 ml-4">
-                                                                <table className="w-full max-w-xl text-sm border-collapse">
+                                                                <table className="w-full max-w-lg text-sm border-collapse">
                                                                     <thead>
                                                                         <tr>
-                                                                            <th className={`font-bold border-b border-black text-left py-1 ${q.content.showAnswerColumn !== false ? "w-[38%]" : "w-1/2"}`}>Column A</th>
-                                                                            <th className={`font-bold border-b border-black text-left py-1 px-4 ${q.content.showAnswerColumn !== false ? "w-[38%]" : "w-1/2"}`}>Column B</th>
-                                                                            {q.content.showAnswerColumn !== false && (
-                                                                                <th className="font-bold border-b border-black text-left py-1 px-4 w-[24%]">Answer</th>
-                                                                            )}
+                                                                            <th className="font-bold border-b border-black text-left py-1 w-1/2">Column A</th>
+                                                                            <th className="font-bold border-b border-black text-left py-1 px-4 w-1/2">Column B</th>
                                                                         </tr>
                                                                     </thead>
                                                                     <tbody>
-                                                                        {(q.content.pairs || []).map((pair: any, pIndex: number) => {
-                                                                            let ansDisplay = `${pIndex + 1}. (       )`;
-                                                                            if (q.content.answerFormat === "dash") {
-                                                                                ansDisplay = `(${pIndex + 1}) - (       )`;
-                                                                            } else if (q.content.answerFormat === "line") {
-                                                                                ansDisplay = `${pIndex + 1}. ________`;
-                                                                            }
-                                                                            return (
-                                                                                <tr key={pIndex}>
-                                                                                    <td className="py-1 pr-4">{pIndex + 1}. <Latex>{safeLatexText(String(pair.left))}</Latex></td>
-                                                                                    <td className="py-1 px-4">({String.fromCharCode(97 + pIndex)}) <Latex>{safeLatexText(String(pair.right))}</Latex></td>
-                                                                                    {q.content.showAnswerColumn !== false && (
-                                                                                        <td className="py-1 px-4 whitespace-nowrap font-medium">
-                                                                                            {ansDisplay}
-                                                                                        </td>
-                                                                                    )}
-                                                                                </tr>
-                                                                            );
-                                                                        })}
+                                                                        {(q.content.pairs || []).map((pair: any, pIndex: number) => (
+                                                                            <tr key={pIndex}>
+                                                                                <td className="py-1 pr-4">{pIndex + 1}. <Latex>{String(pair.left)}</Latex></td>
+                                                                                <td className="py-1 pl-4">({String.fromCharCode(97 + pIndex)}) <Latex>{String(pair.right)}</Latex></td>
+                                                                            </tr>
+                                                                        ))}
                                                                     </tbody>
                                                                 </table>
                                                             </div>
@@ -2361,7 +2262,7 @@ function BuilderContent() {
                                                                             <tr key={rIndex}>
                                                                                 {row.map((cell: string, cIndex: number) => (
                                                                                     <td key={cIndex} className={`border border-black p-1 px-2 ${rIndex === 0 ? "font-bold text-center" : ""}`}>
-                                                                                        <Latex>{safeLatexText(cell)}</Latex>
+                                                                                        <Latex>{cell}</Latex>
                                                                                     </td>
                                                                                 ))}
                                                                             </tr>
@@ -2377,7 +2278,7 @@ function BuilderContent() {
                                                                     return (
                                                                         <div className={`grid ${gridClass} gap-y-1 gap-x-4 mt-1 ml-2 w-full text-[11pt]`}>
                                                                             {(q.content.options || []).map((opt: string, optI: number) => {
-                                                                                const isCorrect = metadata.showAnswerKey === true && typeof q.content.correctIndex === 'number' && q.content.correctIndex === optI;
+                                                                                const isCorrect = metadata.showAnswers === true && typeof q.content.correctIndex === 'number' && q.content.correctIndex === optI;
                                                                                 return opt.trim() !== "" ? (
                                                                                     <div key={optI} className={`flex items-start ${isCorrect ? 'bg-green-50 py-0.5 px-1 -ml-1 rounded' : ''}`}>
                                                                                         <span className={`mr-2 whitespace-nowrap ${isCorrect ? 'font-bold text-green-700' : ''}`}>({String.fromCharCode(97 + optI)})</span>
@@ -2390,20 +2291,20 @@ function BuilderContent() {
                                                                 })()}
                                                             </div>
                                                         )}
-                                                        {metadata.showAnswerKey === true && q.content.solutionText && (
-                                                            <div className="mt-2 ml-4 p-2 bg-green-50 text-green-800 italic border-l-2 border-green-500 rounded text-[11pt] whitespace-pre-wrap">
+                                                        {metadata.showAnswers === true && q.content.solutionText && (
+                                                            <div className="mt-2 ml-4 p-2 bg-green-50 text-green-800 italic border-l-2 border-green-500 rounded text-[11pt]">
                                                                 <span className="font-bold mr-1">Solution:</span>
-                                                                <Latex>{safeLatexText(q.content.solutionText)}</Latex>
+                                                                <Latex>{q.content.solutionText}</Latex>
                                                             </div>
                                                         )}
-                                                        {metadata.showAnswerKey === true && q.type === "TF" && typeof q.content.isTrue === 'boolean' && (
+                                                        {metadata.showAnswers === true && q.type === "TF" && typeof q.content.isTrue === 'boolean' && (
                                                             <div className="mt-1 ml-4 text-[11pt] font-bold text-green-700">
                                                                 Answer: {q.content.isTrue ? "True" : "False"}
                                                             </div>
                                                         )}
-                                                        {metadata.showAnswerKey === true && q.type === "MCQ" && typeof q.content.correctIndex === 'number' && q.content.options && q.content.options[q.content.correctIndex] && (
+                                                        {metadata.showAnswers === true && q.type === "MCQ" && typeof q.content.correctIndex === 'number' && q.content.options && q.content.options[q.content.correctIndex] && (
                                                             <div className="mt-1 ml-4 text-[11pt] font-bold text-green-700">
-                                                                Answer: ({String.fromCharCode(97 + q.content.correctIndex)}) <Latex>{safeLatexText(q.content.options[q.content.correctIndex])}</Latex>
+                                                                Answer: ({String.fromCharCode(97 + q.content.correctIndex)}) <Latex>{q.content.options[q.content.correctIndex]}</Latex>
                                                             </div>
                                                         )}
 

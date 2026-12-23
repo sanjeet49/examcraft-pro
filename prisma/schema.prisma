@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "mysql"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model User {
@@ -12,8 +13,8 @@ model User {
   email         String    @unique
   password      String?
   name          String?
-  emailVerified DateTime?
   image         String?
+  emailVerified DateTime?
   role          String    @default("TEACHER") // TEACHER, ADMIN, SUPER_ADMIN
   isApproved    Boolean   @default(false)
   isPremium     Boolean   @default(false)
@@ -31,12 +32,12 @@ model Account {
   type               String
   provider           String
   providerAccountId  String
-  refresh_token      String?  @db.Text
-  access_token       String?  @db.Text
+  refresh_token      String?
+  access_token       String?
   expires_at         Int?
   token_type         String?
   scope              String?
-  id_token           String?  @db.Text
+  id_token           String?
   session_state      String?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -70,6 +71,7 @@ model Paper {
   totalMarks     Int
   date           DateTime
   layoutSettings Json?
+  timeLimit         Int?                // Strict test time limit in minutes
   status            String              @default("DRAFT") // DRAFT, PENDING_ADMIN, PENDING_SUPERADMIN, APPROVED, REJECTED
   isPublishedOnline Boolean             @default(false)
   questions         Question[]
@@ -87,7 +89,9 @@ model StudentSubmission {
   division    String?
   responses   Json     // Stores map of { questionId: answer_value }
   totalScore  Float?
-  submittedAt DateTime @default(now())
+  aiFeedback    Json?    // Caches Gemini explanations and suggested marks
+  cheatWarnings Int      @default(0) // Tracks tab switches and blurs
+  submittedAt   DateTime @default(now())
 }
 
 model Question {

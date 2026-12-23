@@ -38,10 +38,8 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                     ...(() => {
                         const headerBlocks = [];
 
-                        // CLASSIC TEMPLATE — Logo left + School name & metadata right (compact, side-by-side)
+                        // CLASSIC TEMPLATE
                         if (!metadata.headerTemplate || metadata.headerTemplate === 'classic') {
-                            // Build logo cell content
-                            const logoCellChildren: any[] = [];
                             if (metadata.schoolLogo) {
                                 try {
                                     const base64Data = metadata.schoolLogo.split(',')[1];
@@ -49,85 +47,53 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                                     const len = binaryString.length;
                                     const bytes = new Uint8Array(len);
                                     for (let j = 0; j < len; j++) bytes[j] = binaryString.charCodeAt(j);
-                                    logoCellChildren.push(new Paragraph({
-                                        alignment: AlignmentType.LEFT,
+
+                                    headerBlocks.push(new Paragraph({
+                                        alignment: metadata.schoolLogoAlignment === 'left' ? AlignmentType.LEFT : metadata.schoolLogoAlignment === 'right' ? AlignmentType.RIGHT : AlignmentType.CENTER,
                                         children: [
                                             new ImageRun({
                                                 type: "png",
                                                 data: bytes,
                                                 transformation: {
-                                                    width: metadata.schoolLogoWidth || 72,
-                                                    height: metadata.schoolLogoHeight || 72
+                                                    width: metadata.schoolLogoWidth || 80,
+                                                    height: metadata.schoolLogoHeight || 80
                                                 }
                                             })
                                         ],
-                                        spacing: { before: 0, after: 0 }
+                                        spacing: { before: 0, after: 100 }
                                     }));
                                 } catch (e) { }
                             }
-                            if (logoCellChildren.length === 0) {
-                                logoCellChildren.push(new Paragraph({ text: "" }));
-                            }
 
-                            // Build info cell — school name + 2-row grid
-                            const noBorders = {
-                                top: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
-                                bottom: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
-                                left: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
-                                right: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
-                                insideHorizontal: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
-                                insideVertical: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
-                            };
+                            headerBlocks.push(new Paragraph({
+                                alignment: AlignmentType.CENTER,
+                                children: [new TextRun({ text: metadata.schoolName, bold: true, size: 32 })],
+                                spacing: { before: 0, after: 100 }
+                            }));
 
-                            const infoTable = new Table({
-                                width: { size: 100, type: WidthType.PERCENTAGE },
-                                borders: noBorders,
-                                rows: [
-                                    // Row 1: STD | Exam Name | TIME
-                                    new TableRow({
-                                        children: [
-                                            new TableCell({ borders: noBorders, children: [new Paragraph({ children: [new TextRun({ text: `STD: ${metadata.standard?.toUpperCase() || ''}`, bold: true, size: 22 })] })] }),
-                                            new TableCell({ borders: noBorders, children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: metadata.examName?.toUpperCase() || '', bold: true, size: 22 })] })] }),
-                                            new TableCell({ borders: noBorders, children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: `TIME:${metadata.timeAllowed?.toUpperCase() || ''}`, bold: true, size: 22 })] })] }),
-                                        ]
-                                    }),
-                                    // Row 2: DATE | SUBJECT | MARKS
-                                    new TableRow({
-                                        children: [
-                                            new TableCell({ borders: noBorders, children: [new Paragraph({ children: [new TextRun({ text: `DATE:${metadata.date ? new Date(metadata.date).toLocaleDateString() : '__________'}`, bold: true, size: 22 })] })] }),
-                                            new TableCell({ borders: noBorders, children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: `SUBJECT: ${metadata.subject?.toUpperCase() || ''}`, bold: true, size: 22 })] })] }),
-                                            new TableCell({ borders: noBorders, children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: `MARKS:${metadata.totalMarks}`, bold: true, size: 22 })] })] }),
-                                        ]
-                                    })
-                                ]
-                            });
-
-                            const infoCellChildren: any[] = [
-                                new Paragraph({
-                                    alignment: AlignmentType.CENTER,
-                                    children: [new TextRun({ text: metadata.schoolName || '', bold: true, size: (metadata.schoolNameSize || 18) * 2 })],
-                                    spacing: { before: 0, after: 40 }
-                                }),
-                                infoTable
-                            ];
-
-                            // Outer side-by-side table: [logo | info]
                             headerBlocks.push(new Table({
                                 width: { size: 100, type: WidthType.PERCENTAGE },
-                                borders: noBorders,
+                                borders: {
+                                    top: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                                    bottom: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                                    left: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                                    right: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                                    insideHorizontal: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                                    insideVertical: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
+                                },
                                 rows: [
                                     new TableRow({
                                         children: [
-                                            new TableCell({
-                                                borders: noBorders,
-                                                width: { size: metadata.schoolLogo ? 12 : 0, type: WidthType.PERCENTAGE },
-                                                children: logoCellChildren,
-                                            }),
-                                            new TableCell({
-                                                borders: noBorders,
-                                                width: { size: metadata.schoolLogo ? 88 : 100, type: WidthType.PERCENTAGE },
-                                                children: infoCellChildren,
-                                            }),
+                                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: `DATE: ${metadata.date ? new Date(metadata.date).toLocaleDateString() : '__________'}`, bold: true, size: 24 })] })] }),
+                                            new TableCell({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: `SUB: - ${metadata.subject?.toUpperCase() || ''}`, bold: true, size: 24 })] })] }),
+                                            new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: `TOTAL MARKS: ${metadata.totalMarks}`, bold: true, size: 24 })] })] }),
+                                        ]
+                                    }),
+                                    new TableRow({
+                                        children: [
+                                            new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: `STD: ${metadata.standard?.toUpperCase() || ''}`, bold: true, size: 24 })] })] }),
+                                            new TableCell({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [new TextRun({ text: metadata.examName?.toUpperCase() || '', bold: true, size: 24 })] })] }),
+                                            new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun({ text: `TIME: ${metadata.timeAllowed?.toUpperCase() || ''}`, bold: true, size: 24 })] })] }),
                                         ]
                                     })
                                 ]
@@ -136,8 +102,8 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                         // MODERN TEMPLATE
                         else if (metadata.headerTemplate === 'modern') {
                             headerBlocks.push(new Paragraph({
-                                alignment: metadata.schoolNameAlignment === 'right' ? AlignmentType.RIGHT : metadata.schoolNameAlignment === 'center' ? AlignmentType.CENTER : AlignmentType.LEFT,
-                                children: [new TextRun({ text: metadata.schoolName || "Institution Name", bold: true, size: (metadata.schoolNameSize || 24) * 2 })],
+                                alignment: AlignmentType.LEFT,
+                                children: [new TextRun({ text: metadata.schoolName || "Institution Name", bold: true, size: 36 })],
                             }));
                             headerBlocks.push(new Paragraph({
                                 alignment: AlignmentType.LEFT,
@@ -169,8 +135,8 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                         // IVY LEAGUE TEMPLATE
                         else if (metadata.headerTemplate === 'ivyleague') {
                             headerBlocks.push(new Paragraph({
-                                alignment: metadata.schoolNameAlignment === 'left' ? AlignmentType.LEFT : metadata.schoolNameAlignment === 'right' ? AlignmentType.RIGHT : AlignmentType.CENTER,
-                                children: [new TextRun({ text: metadata.schoolName?.toUpperCase() || "INSTITUTION NAME", bold: true, size: (metadata.schoolNameSize || 24) * 2, font: "Times New Roman" })],
+                                alignment: AlignmentType.CENTER,
+                                children: [new TextRun({ text: metadata.schoolName?.toUpperCase() || "INSTITUTION NAME", bold: true, size: 36, font: "Times New Roman" })],
                                 spacing: { after: 100 }
                             }));
                             headerBlocks.push(new Paragraph({
@@ -192,8 +158,8 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                         // MINIMALIST TEMPLATE
                         else if (metadata.headerTemplate === 'minimalist') {
                             headerBlocks.push(new Paragraph({
-                                alignment: metadata.schoolNameAlignment === 'right' ? AlignmentType.RIGHT : metadata.schoolNameAlignment === 'center' ? AlignmentType.CENTER : AlignmentType.LEFT,
-                                children: [new TextRun({ text: metadata.schoolName?.toUpperCase() || "INSTITUTION NAME", size: (metadata.schoolNameSize || 24) * 2, color: "777777" })],
+                                alignment: AlignmentType.LEFT,
+                                children: [new TextRun({ text: metadata.schoolName?.toUpperCase() || "INSTITUTION NAME", size: 24, color: "777777" })],
                                 spacing: { after: 50 }
                             }));
                             headerBlocks.push(new Paragraph({
@@ -300,14 +266,8 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                         }
 
                         const qt = q.content.questionText || "___";
-                        const shouldShowNumber = !q.hideNumber && !q.content?.hideNumber && metadata.showQuestionNumbers !== false && !/^\d+[\.\)]/.test(qt.trim()) && q.type !== "CUSTOM";
-                        const prefix = shouldShowNumber ? `${q.sequenceOrder}. ` : "";
+                        const prefix = !/^\d+[\.\)]/.test(qt.trim()) && q.type !== "CUSTOM" ? `${q.sequenceOrder}. ` : "";
                         const displayQuestionText = prefix + qt;
-                        const textLines = displayQuestionText.split("\n");
-                        const buildRuns = (opts: any = {}) => textLines.flatMap((line, idx) => [
-                            ...(idx > 0 ? [new TextRun({ break: 1 })] : []),
-                            new TextRun({ text: line, ...opts })
-                        ]);
 
                         if (q.type !== "MATCH" && q.type !== "CUSTOM") {
                             if (q.type === "TF") {
@@ -325,7 +285,7 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                                         new TableRow({
                                             children: [
                                                 new TableCell({
-                                                    children: [new Paragraph({ children: buildRuns() })],
+                                                    children: [new Paragraph({ children: [new TextRun({ text: displayQuestionText })] })],
                                                     width: { size: 85, type: WidthType.PERCENTAGE },
                                                     margins: { top: 0, bottom: 0, left: 0, right: 0 }
                                                 }),
@@ -341,13 +301,17 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                                 }));
                             } else {
                                 children.push(new Paragraph({
-                                    children: buildRuns(),
+                                    children: [
+                                        new TextRun({ text: displayQuestionText }),
+                                    ],
                                     spacing: { before: 0, after: 0 }
                                 }));
                             }
                         } else if (q.type === "CUSTOM") {
                             children.push(new Paragraph({
-                                children: buildRuns(),
+                                children: [
+                                    new TextRun({ text: displayQuestionText }),
+                                ],
                                 spacing: { before: 0, after: 0 }
                             }));
                         }
@@ -391,11 +355,11 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                                 const rows = [];
                                 for (let i = 0; i < optionsData.length; i += 2) {
                                     const opt1Text = optionsData[i] ? `(${String.fromCharCode(97 + i)}) ${optionsData[i]}` : "";
-                                    const opt1IsCorrect = metadata.showAnswerKey === true && q.content.correctIndex === i;
+                                    const opt1IsCorrect = metadata.showAnswers === true && q.content.correctIndex === i;
                                     const opt1Run = new TextRun({ text: opt1Text, bold: opt1IsCorrect, color: opt1IsCorrect ? "008000" : "000000" });
 
                                     const opt2Text = optionsData[i + 1] ? `(${String.fromCharCode(97 + i + 1)}) ${optionsData[i + 1]}` : "";
-                                    const opt2IsCorrect = metadata.showAnswerKey === true && q.content.correctIndex === i + 1;
+                                    const opt2IsCorrect = metadata.showAnswers === true && q.content.correctIndex === i + 1;
                                     const opt2Run = new TextRun({ text: opt2Text, bold: opt2IsCorrect, color: opt2IsCorrect ? "008000" : "000000" });
 
                                     rows.push(
@@ -425,7 +389,7 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                             } else {
                                 children.push(new Paragraph({
                                     children: optionsData.map((opt: string, optI: number) => {
-                                        const isCorrect = metadata.showAnswerKey === true && q.content.correctIndex === optI;
+                                        const isCorrect = metadata.showAnswers === true && q.content.correctIndex === optI;
                                         return new TextRun({
                                             text: `  (${String.fromCharCode(97 + optI)}) ${opt}          `,
                                             bold: isCorrect,
@@ -462,29 +426,15 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                                         new TableRow({
                                             children: [
                                                 new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Column A", bold: true })] })] }),
-                                                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Column B", bold: true })] })] }),
-                                                ...(q.content.showAnswerColumn !== false ? [
-                                                    new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Answer", bold: true })] })] })
-                                                ] : [])
+                                                new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Column B", bold: true })] })] })
                                             ]
                                         }),
-                                        ...pairs.map((pair: any, pI: number) => {
-                                            let ansText = `${pI + 1}. (       )`;
-                                            if (q.content.answerFormat === "dash") {
-                                                ansText = `(${pI + 1}) - (       )`;
-                                            } else if (q.content.answerFormat === "line") {
-                                                ansText = `${pI + 1}. ________`;
-                                            }
-                                            return new TableRow({
-                                                children: [
-                                                    new TableCell({ children: [new Paragraph({ text: `${pI + 1}. ${pair.left}` })] }),
-                                                    new TableCell({ children: [new Paragraph({ text: `(${String.fromCharCode(97 + pI)}) ${pair.right}` })] }),
-                                                    ...(q.content.showAnswerColumn !== false ? [
-                                                        new TableCell({ children: [new Paragraph({ text: ansText })] })
-                                                    ] : [])
-                                                ]
-                                            });
-                                        })
+                                        ...pairs.map((pair: any, pI: number) => new TableRow({
+                                            children: [
+                                                new TableCell({ children: [new Paragraph({ text: `${pI + 1}. ${pair.left}` })] }),
+                                                new TableCell({ children: [new Paragraph({ text: `(${String.fromCharCode(97 + pI)}) ${pair.right}` })] })
+                                            ]
+                                        }))
                                     ]
                                 }));
                             }
@@ -536,11 +486,11 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                                     const rows = [];
                                     for (let i = 0; i < optionsData.length; i += 2) {
                                         const opt1Text = optionsData[i]?.trim() ? `(${String.fromCharCode(97 + i)}) ${optionsData[i]}` : "";
-                                        const opt1IsCorrect = metadata.showAnswerKey === true && q.content.correctIndex === i;
+                                        const opt1IsCorrect = metadata.showAnswers === true && q.content.correctIndex === i;
                                         const opt1Run = new TextRun({ text: opt1Text, bold: opt1IsCorrect, color: opt1IsCorrect ? "008000" : "000000" });
 
                                         const opt2Text = optionsData[i + 1]?.trim() ? `(${String.fromCharCode(97 + i + 1)}) ${optionsData[i + 1]}` : "";
-                                        const opt2IsCorrect = metadata.showAnswerKey === true && q.content.correctIndex === i + 1;
+                                        const opt2IsCorrect = metadata.showAnswers === true && q.content.correctIndex === i + 1;
                                         const opt2Run = new TextRun({ text: opt2Text, bold: opt2IsCorrect, color: opt2IsCorrect ? "008000" : "000000" });
 
                                         rows.push(
@@ -571,7 +521,7 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                                     children.push(new Paragraph({
                                         children: optionsData.map((opt: string, optI: number) => {
                                             if (!opt.trim()) return new TextRun({ text: "" });
-                                            const isCorrect = metadata.showAnswerKey === true && q.content.correctIndex === optI;
+                                            const isCorrect = metadata.showAnswers === true && q.content.correctIndex === optI;
                                             return new TextRun({
                                                 text: `  (${String.fromCharCode(97 + optI)}) ${opt}          `,
                                                 bold: isCorrect,
@@ -584,21 +534,21 @@ export const generateDocx = async (metadata: PaperMetadata, questions: Question[
                             }
                         }
 
-                        if (metadata.showAnswerKey === true && q.content.solutionText) {
+                        if (metadata.showAnswers === true && q.content.solutionText) {
                             children.push(new Paragraph({
                                 children: [
                                     new TextRun({ text: `Solution: ${q.content.solutionText}`, italics: true, color: "008000", bold: true })
                                 ],
                                 spacing: { before: 100, after: 100 }
                             }));
-                        } else if (metadata.showAnswerKey === true && q.type === "TF" && typeof q.content.isTrue === 'boolean') {
+                        } else if (metadata.showAnswers === true && q.type === "TF" && typeof q.content.isTrue === 'boolean') {
                             children.push(new Paragraph({
                                 children: [
                                     new TextRun({ text: `Answer: ${q.content.isTrue ? "True" : "False"}`, italics: true, color: "008000", bold: true })
                                 ],
                                 spacing: { before: 100, after: 100 }
                             }));
-                        } else if (metadata.showAnswerKey === true && q.type === "MCQ" && typeof q.content.correctIndex === 'number' && q.content.options && q.content.options[q.content.correctIndex]) {
+                        } else if (metadata.showAnswers === true && q.type === "MCQ" && typeof q.content.correctIndex === 'number' && q.content.options && q.content.options[q.content.correctIndex]) {
                             children.push(new Paragraph({
                                 children: [
                                     new TextRun({ text: `Answer: (${String.fromCharCode(97 + q.content.correctIndex)}) ${q.content.options[q.content.correctIndex]}`, italics: true, color: "008000", bold: true })
